@@ -4,14 +4,21 @@ import {
   UnauthorizedException,
 } from "../../errors/error";
 
-type OAuthProvider = "GOOGLE" | "KAKAO";
-type OAuthAction = "GET_USER_INFO" | "UNLINK_USER";
+type OAuthProvider = "GOOGLE" | "KAKAO" | "APPLE";
+type OAuthAction =
+  | "GET_USER_INFO"
+  | "UNLINK_USER"
+  | "EXCHANGE_CODE"
+  | "REVOKE_TOKEN";
 
 type OAuthLambdaPayload = {
   provider: OAuthProvider;
   action: OAuthAction;
   code?: string;
   kakaoUid?: string;
+  identityToken?: string;
+  authorizationCode?: string;
+  token?: string;
 };
 
 type OAuthLambdaResponse = {
@@ -35,6 +42,13 @@ export type KakaoOAuthUserInfo = {
   email: string;
   kakaoUid: string;
   nickname: string;
+};
+
+export type AppleOAuthUserInfo = {
+  appleUid: string;
+  email: string | null;
+  emailVerified: boolean;
+  isPrivateEmail: boolean;
 };
 
 const oauthLambda = new Lambda({
@@ -99,6 +113,32 @@ export class OAuthLambdaClient {
       provider: "KAKAO",
       action: "UNLINK_USER",
       kakaoUid,
+    });
+  }
+
+  async getAppleUserInfo(identityToken: string): Promise<AppleOAuthUserInfo> {
+    return this.invoke<AppleOAuthUserInfo>({
+      provider: "APPLE",
+      action: "GET_USER_INFO",
+      identityToken,
+    });
+  }
+
+  async exchangeAppleCode(
+    authorizationCode: string,
+  ): Promise<{ refreshToken: string }> {
+    return this.invoke<{ refreshToken: string }>({
+      provider: "APPLE",
+      action: "EXCHANGE_CODE",
+      authorizationCode,
+    });
+  }
+
+  async revokeAppleToken(token: string): Promise<void> {
+    await this.invoke({
+      provider: "APPLE",
+      action: "REVOKE_TOKEN",
+      token,
     });
   }
 

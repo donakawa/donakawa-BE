@@ -148,6 +148,20 @@ export class AuthRepository implements AuthRepositoryInterface {
       },
     });
   }
+  // 소셜 refresh token 저장 (Apple 탈퇴 시 revoke 용)
+  async updateOauthRefreshToken(
+    userId: bigint,
+    provider: OauthProvider,
+    refreshToken: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const db = tx ?? this.prisma;
+    await db.oauth.update({
+      where: { userId_provider: { userId, provider } },
+      data: { refreshToken },
+    });
+  }
+
   async deleteUser(
     userId: bigint,
     tx?: Prisma.TransactionClient,

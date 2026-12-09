@@ -1,6 +1,7 @@
 import { OauthProvider, PrismaClient } from "@prisma/client";
 import { GoogleOAuthService } from "./google-oauth.service";
 import {
+  BadRequestException,
   ConflictException,
   InfrastructureException,
   NotFoundException,
@@ -30,6 +31,7 @@ import { User } from "@prisma/client";
 import { randomBytes, randomInt } from "node:crypto";
 import { VerifyPasswordTypeEnum } from "../enums/verify-password.enum";
 import { KakaoOAuthService } from "./kakao-oauth.service";
+import { AppleOAuthService } from "./apple-oauth.service";
 import { RedisKeys, RedisTTL } from "../constants/redis-keys.constant";
 import { Limits } from "../constants/limits.constant";
 
@@ -60,6 +62,7 @@ export class AuthService {
     private authRepository: AuthRepository,
     private googleOAuthService: GoogleOAuthService,
     private kakaoOAuthService: KakaoOAuthService,
+    private appleOAuthService: AppleOAuthService,
     private prisma: PrismaClient,
   ) {}
 
@@ -180,6 +183,7 @@ export class AuthService {
   ): Promise<{
     tokens: { accessToken: string; refreshToken: string };
     isNewUser: boolean;
+    userId: bigint;
   }> {
     let user = await this.authRepository.findUserBySocialProvider(
       provider,
@@ -222,7 +226,7 @@ export class AuthService {
 
     await this.authRepository.resetLoginGreetingShown(user.id);
 
-    return { tokens: { accessToken, refreshToken }, isNewUser };
+    return { tokens: { accessToken, refreshToken }, isNewUser, userId: user.id };
   }
   async getGoogleConnectUrl(userId: bigint): Promise<string> {
     return this.getConnectUrl(OauthProvider.GOOGLE, userId);
@@ -290,6 +294,17 @@ export class AuthService {
         "계정의 이메일과 소셜 계정의 이메일이 일치하지 않습니다.",
       );
     }
+    await this.linkOauthToUser(BigInt(userId), provider, oauthUid);
+    await redis.del(connectKey);
+    return true;
+  }
+
+  // 소셜 계정 연동 공통 검증 + 저장
+  private async linkOauthToUser(
+    userId: bigint,
+    provider: OauthProvider,
+    oauthUid: string,
+  ): Promise<void> {
     // 해당 소셜 계정이 다른 사용자에게 이미 연동되어 있는지 확인
     const existingUserWithOauth =
       await this.authRepository.findUserBySocialProvider(provider, oauthUid);
@@ -300,15 +315,13 @@ export class AuthService {
       );
     }
     const existingOauth = await this.authRepository.findOauthByUserId(
-      BigInt(userId),
+      userId,
       provider,
     );
     if (existingOauth)
       throw new ConflictException("U013", "이미 연동된 소셜 계정입니다.");
 
-    await this.authRepository.createOauth(BigInt(userId), provider, oauthUid);
-    await redis.del(connectKey);
-    return true;
+    await this.authRepository.createOauth(userId, provider, oauthUid);
   }
   // 유니크 닉네임 생성 헬퍼 메서드
   private async generateUniqueNickname(rawNickname: string): Promise<string> {
@@ -348,6 +361,131 @@ export class AuthService {
       uid: kakaoUserInfo.kakaoUid,
       nickname: kakaoUserInfo.nickname,
     });
+  }
+
+  // Apple 로그인 (iOS 네이티브: 앱이 받은 identityToken으로 로그인)
+  async handleAppleLogin(params: {
+    identityToken: string;
+    authorizationCode?: string;
+    nickname?: string;
+  }): Promise<{
+    tokens: { accessToken: string; refreshToken: string };
+    isNewUser: boolean;
+  }> {
+    const appleUserInfo = await this.appleOAuthService.getUserInfo(
+      params.identityToken,
+    );
+
+    // 이미 연동된 계정이면 토큰의 이메일이 없어도 로그인 가능
+    let email = appleUserInfo.email;
+    if (!email) {
+      const linkedUser = await this.authRepository.findUserBySocialProvider(
+        OauthProvider.APPLE,
+        appleUserInfo.appleUid,
+      );
+      if (!linkedUser) {
+        throw new BadRequestException(
+          "AP005",
+          "Apple 계정의 이메일 정보를 받을 수 없습니다. 이메일 제공에 동의해주세요.",
+        );
+      }
+      email = linkedUser.email;
+    } else if (!appleUserInfo.emailVerified) {
+      throw new UnauthorizedException(
+        "AP006",
+        "인증되지 않은 Apple 계정 이메일입니다.",
+      );
+    }
+
+    const { tokens, isNewUser, userId } = await this.handleOAuthCallback(
+      OauthProvider.APPLE,
+      {
+        email,
+        uid: appleUserInfo.appleUid,
+        nickname: params.nickname?.trim() || email.split("@")[0],
+      },
+    );
+
+    await this.saveAppleRefreshToken(userId, params.authorizationCode);
+
+    return { tokens, isNewUser };
+  }
+
+  // Apple 계정 연동 (로그인된 사용자)
+  async handleAppleConnect(
+    userId: bigint,
+    params: { identityToken: string; authorizationCode?: string },
+  ): Promise<void> {
+    const user = await this.authRepository.findUserById(userId);
+    if (!user)
+      throw new NotFoundException("U001", "사용자를 찾을 수 없습니다.");
+
+    const appleUserInfo = await this.appleOAuthService.getUserInfo(
+      params.identityToken,
+    );
+
+    // '이메일 가리기'를 선택한 경우 privaterelay 주소가 오므로 이메일 비교를 생략한다.
+    if (!appleUserInfo.isPrivateEmail && appleUserInfo.email !== user.email) {
+      throw new UnauthorizedException(
+        "A019",
+        "계정의 이메일과 소셜 계정의 이메일이 일치하지 않습니다.",
+      );
+    }
+
+    await this.linkOauthToUser(
+      userId,
+      OauthProvider.APPLE,
+      appleUserInfo.appleUid,
+    );
+    await this.saveAppleRefreshToken(userId, params.authorizationCode);
+  }
+
+  // Apple 재인증 (회원 탈퇴용)
+  async handleAppleReauth(
+    userId: bigint,
+    identityToken: string,
+  ): Promise<void> {
+    const appleUserInfo =
+      await this.appleOAuthService.getUserInfo(identityToken);
+
+    const existingOauth = await this.authRepository.findOauthByUserId(
+      userId,
+      OauthProvider.APPLE,
+    );
+    if (!existingOauth || existingOauth.uid !== appleUserInfo.appleUid) {
+      throw new UnauthorizedException("A017", "본인 확인에 실패했습니다.");
+    }
+
+    try {
+      await redis.set(RedisKeys.deleteAccountVerified(userId), "true", {
+        EX: RedisTTL.DELETE_ACCOUNT_VERIFIED,
+      });
+    } catch (error) {
+      console.error("Redis error during reauth verification save:", error);
+      throw new InfrastructureException("I001", "시스템 오류가 발생했습니다.");
+    }
+  }
+
+  // authorizationCode → Apple refresh token 교환 후 저장 (탈퇴 시 revoke 용)
+  private async saveAppleRefreshToken(
+    userId: bigint,
+    authorizationCode?: string,
+  ): Promise<void> {
+    if (!authorizationCode) return;
+
+    const refreshToken =
+      await this.appleOAuthService.exchangeRefreshToken(authorizationCode);
+    if (!refreshToken) return;
+
+    try {
+      await this.authRepository.updateOauthRefreshToken(
+        userId,
+        OauthProvider.APPLE,
+        refreshToken,
+      );
+    } catch (error) {
+      console.error("Apple refresh token 저장 실패:", error);
+    }
   }
 
   // State 검증
@@ -827,6 +965,13 @@ export class AuthService {
     );
     if (kakaoOauth) {
       await this.kakaoOAuthService.unlinkUser(kakaoOauth.uid);
+    }
+    // Apple 토큰 폐기 (App Store 심사 가이드라인 5.1.1(v) — 실패해도 탈퇴는 진행)
+    const appleOauth = user.oauth.find(
+      (o) => o.provider === OauthProvider.APPLE,
+    );
+    if (appleOauth?.refreshToken) {
+      await this.appleOAuthService.revokeToken(appleOauth.refreshToken);
     }
     await this.prisma.$transaction(async (tx) => {
       await this.authRepository.deleteUser(userId, tx);

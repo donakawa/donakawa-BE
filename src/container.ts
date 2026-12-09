@@ -27,10 +27,12 @@ import { FilesService } from "./files/service/files.service";
 import { S3StorageAdapter } from "./files/storage/s3.storage";
 import { DbRepository } from "./infra/db.repository";
 import { KakaoOAuthService } from "./auth/service/kakao-oauth.service";
+import { AppleOAuthService } from "./auth/service/apple-oauth.service";
 
 const connectionString = `${process.env.DATABASE_URL}`;
 const googleOAuthService = new GoogleOAuthService();
 const kakaoOAuthService = new KakaoOAuthService();
+const appleOAuthService = new AppleOAuthService();
 
 // AWS Infra
 const sqsClient = new SQSClient({
@@ -64,6 +66,7 @@ const authService = new AuthService(
   authRepository,
   googleOAuthService,
   kakaoOAuthService,
+  appleOAuthService,
   prisma,
 );
 const auth = {
