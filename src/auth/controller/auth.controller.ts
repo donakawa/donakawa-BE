@@ -24,6 +24,7 @@ import {
   RefreshResponseDto,
   OAuthTokenResponseDto,
   OAuthUrlResponseDto,
+  AppleLoginResponseDto,
 } from "../dto/response/auth.response.dto";
 import { AuthService } from "../service/auth.service";
 import { container } from "../../container";
@@ -38,6 +39,9 @@ import {
   UpdatePasswordRequestDto,
   VerifyEmailCodeRequestDto,
   RefreshRequestDto,
+  AppleLoginRequestDto,
+  AppleConnectRequestDto,
+  AppleReauthRequestDto,
 } from "../dto/request/auth.request.dto";
 import { Request as ExpressRequest } from "express";
 import {
@@ -201,6 +205,73 @@ export class AuthController {
       ), // 추가
       provider: "kakao",
     });
+  }
+
+  /**
+   * @summary Apple 로그인 API (iOS 네이티브)
+   * @description 앱에서 Sign in with Apple로 받은 identityToken(필수)과 authorizationCode(권장)를 전달합니다.
+   * authorizationCode는 회원 탈퇴 시 Apple 토큰 폐기에 사용되므로 함께 보내주세요.
+   * Apple은 최초 로그인 때만 이름을 내려주므로, 그때 받은 이름을 nickname으로 보내면 닉네임으로 사용합니다.
+   * 응답의 isNewUser가 true이면 목표 설정 화면으로 이동하면 됩니다.
+   */
+  @Post("/apple/login")
+  @SuccessResponse("200", "Apple 로그인 성공")
+  @Middlewares(validateBody(AppleLoginRequestDto))
+  @Example<AppleLoginResponseDto>({
+    accessToken: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    refreshToken: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    isNewUser: true,
+  })
+  public async appleLogin(
+    @Body() body: AppleLoginRequestDto,
+    @Request() req: ExpressRequest,
+  ): Promise<ApiResponse<AppleLoginResponseDto>> {
+    req.res!.setHeader("Cache-Control", "no-store");
+    const { tokens, isNewUser } = await this.authService.handleAppleLogin(body);
+    return success(new AppleLoginResponseDto(tokens, isNewUser));
+  }
+
+  /**
+   * @summary Apple 재인증 API (회원 탈퇴용)
+   * @description 앱에서 Sign in with Apple을 다시 실행해 받은 identityToken을 전달합니다.
+   * 성공 후 5분 안에 DELETE /auth/account를 호출하면 탈퇴가 진행됩니다.
+   */
+  @Post("/apple/reauth")
+  @Security("jwt")
+  @SuccessResponse("200", "Apple 재인증 성공")
+  @Middlewares(validateBody(AppleReauthRequestDto))
+  public async reauthAppleForDelete(
+    @Body() body: AppleReauthRequestDto,
+    @Request() req: ExpressRequest,
+  ): Promise<ApiResponse<null>> {
+    const user = req.user;
+    if (!user?.id) {
+      throw new UnauthorizedException("A004", "인증 정보가 없습니다.");
+    }
+    await this.authService.handleAppleReauth(
+      BigInt(user.id),
+      body.identityToken,
+    );
+    return success(null);
+  }
+
+  /**
+   * @summary Apple 계정 연동 API
+   * @description 앱에서 Sign in with Apple로 받은 identityToken과 authorizationCode를 전달합니다.
+   */
+  @Post("/connect/apple")
+  @Security("jwt")
+  @SuccessResponse("200", "Apple 계정 연동 성공")
+  @Middlewares(validateBody(AppleConnectRequestDto))
+  public async connectAppleAccount(
+    @Body() body: AppleConnectRequestDto,
+    @Request() req: ExpressRequest,
+  ): Promise<ApiResponse<null>> {
+    const user = req.user;
+    if (!user?.id)
+      throw new UnauthorizedException("A004", "인증 정보가 없습니다.");
+    await this.authService.handleAppleConnect(BigInt(user.id), body);
+    return success(null);
   }
 
   /**
