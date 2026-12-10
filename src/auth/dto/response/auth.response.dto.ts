@@ -47,6 +47,17 @@ export class OAuthTokenResponseDto {
   }
 }
 
+export class AppleLoginResponseDto extends OAuthTokenResponseDto {
+  readonly isNewUser: boolean;
+  constructor(
+    tokens: { accessToken: string; refreshToken: string },
+    isNewUser: boolean,
+  ) {
+    super(tokens);
+    this.isNewUser = isNewUser;
+  }
+}
+
 export class UpdateNicknameResponseDto {
   readonly id: string;
   readonly nickname: string;

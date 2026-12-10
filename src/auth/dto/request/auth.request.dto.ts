@@ -118,3 +118,40 @@ export class RefreshRequestDto {
   @IsNotEmpty()
   refreshToken!: string;
 }
+export class AppleLoginRequestDto {
+  @Example("eyJraWQiOiJXNldjT0tCIiwiYWxnIjoiUlMyNTYifQ...")
+  @IsString()
+  @IsNotEmpty({ message: "identityToken을 입력해주세요." })
+  identityToken!: string;
+
+  @Example("c1a2b3d4e5...")
+  @IsString()
+  @IsOptional()
+  authorizationCode?: string;
+
+  // Apple은 최초 로그인 시에만 이름(fullName)을 내려주므로 앱에서 전달
+  @Example("홍길동")
+  @IsString()
+  @IsOptional()
+  @MaxLength(50)
+  nickname?: string;
+}
+
+export class AppleConnectRequestDto {
+  @Example("eyJraWQiOiJXNldjT0tCIiwiYWxnIjoiUlMyNTYifQ...")
+  @IsString()
+  @IsNotEmpty({ message: "identityToken을 입력해주세요." })
+  identityToken!: string;
+
+  @Example("c1a2b3d4e5...")
+  @IsString()
+  @IsOptional()
+  authorizationCode?: string;
+}
+
+export class AppleReauthRequestDto {
+  @Example("eyJraWQiOiJXNldjT0tCIiwiYWxnIjoiUlMyNTYifQ...")
+  @IsString()
+  @IsNotEmpty({ message: "identityToken을 입력해주세요." })
+  identityToken!: string;
+}
